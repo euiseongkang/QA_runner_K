@@ -4,6 +4,8 @@
 
 v0.42.0에서는 태그별 QA·웹 지식을 같은 폴더에 모으고 `폴더 찾아보기`에서 태그 전체 또는 원본 소스의 하위 폴더를 선택할 수 있습니다. 한쪽 소스만 있어도 사용할 수 있으며 다른 소스가 나중에 올라오면 같은 태그 폴더에 추가됩니다. 설정은 [KNOWLEDGE_RELEASE_GUIDE.md](KNOWLEDGE_RELEASE_GUIDE.md)를 참고하세요.
 
+태그 지식 업로더는 변경·추가 문서만 전송하고 같은 내용의 파일과 임베딩을 재사용합니다. 태그별 폴더에는 해당 버전의 전체 자료가 연결됩니다. Open WebUI의 증분 API 패치를 먼저 적용해야 하며 새 형식의 첫 태그는 초기 색인이 필요합니다. 이 최적화에는 QA 앱 버전 변경이 필요하지 않습니다.
+
 검사 접수 URL 필터 TC는 조건을 설정한 뒤 새로고침해 입력값·체크 상태·URL·조회 응답·현재 페이지 행 내용과 순서를 비교합니다. URL 인코딩·파라미터 순서·상태 ID 순서 차이는 허용하며, 비교 중 데이터가 바뀌지 않는 환경이 필요합니다.
 
 검사 접수의 필터 조합 TC는 검사명 드롭다운·환자 구분 탭·추가 패널의 모니터링 체크박스를 실제 선택하고 AND 조회를 검증합니다. 단계별 요청과 최대 50페이지의 비교 열을 확인하며, 내 환자 등 다른 조건의 변경·조회 실패·비교 데이터 부족은 사유와 함께 FAIL 처리합니다.
@@ -474,9 +476,9 @@ v0.33.0의 값이 없는 항목 표시 TC는 휴대전화번호·병동·병실�
 
 ### Bitbucket Runner의 QA 지식 기반 동기화
 
-태그별 QA·웹 통합 폴더 동기화와 폴더 선택은 [KNOWLEDGE_RELEASE_GUIDE.md](KNOWLEDGE_RELEASE_GUIDE.md)를 참고하세요. 어느 저장소가 먼저 태그를 푸시해도 사용할 수 있고, 다른 저장소의 같은 태그 자료는 같은 폴더에 추가됩니다. 아래 기존 단독 QA 규칙 동기화·배포도 유지합니다.
+태그별 QA·웹 통합 폴더 동기화와 폴더 선택은 [KNOWLEDGE_RELEASE_GUIDE.md](KNOWLEDGE_RELEASE_GUIDE.md)를 참고하세요. 어느 저장소가 먼저 태그를 푸시해도 사용할 수 있고, 다른 저장소의 같은 태그 자료는 같은 폴더에 추가됩니다. `main` 푸시는 태그와 관계없이 GitHub 미러·EXE 빌드만 수행하고, 지식 업로드·모델 빌드는 `model-v*` 태그 실행으로 분리합니다.
 
-`main` 푸시 후 GitHub 미러가 완료되면 macOS 자체 호스팅 Runner에서 `rag_sync.py`를 실행합니다. Bitbucket **Repository settings → Pipelines → Repository variables**에 다음 값을 설정하세요.
+태그 실행의 첫 단계에서 `knowledge_release.py`로 QA 자료를 태그 폴더에 업로드합니다. 후속 배포 단계는 호환용 단독 지식 패키지를 만들기 위해 macOS 자체 호스팅 Runner에서 `rag_sync.py`를 실행합니다. 태그 없는 실행은 지식·학습 단계에서 건너뛰며 실행 태그를 커밋에서 자동 복원하지 않습니다. Bitbucket **Repository settings → Pipelines → Repository variables**에 다음 값을 설정하세요.
 
 - `OPENWEBUI_URL`: Runner에서 접근 가능한 Open WebUI 기본 주소. 같은 Mac에서 실행하면 `http://localhost:8080`.
 - `OPENWEBUI_API_KEY`: 해당 지식 기반을 만들고 파일을 관리할 권한이 있는 계정의 API Key. **Secured**로 등록하며 코드·로그·artifact에 기록하지 않습니다. QA 앱의 키체인 저장값을 CI가 자동으로 사용하는 것은 아닙니다.
@@ -493,7 +495,7 @@ v0.33.0의 값이 없는 항목 표시 TC는 휴대전화번호·병동·병실�
 python3 rag_sync.py --commit HEAD --dry-run
 ```
 
-API Key에 엔드포인트 제한을 사용한다면 `/api/v1/knowledge`와 `/api/v1/files` 접근이 필요합니다. API 실패·색인 실패·시간 초과 시 동기화 단계가 실패로 표시됩니다. 기존 GitHub 미러·빌드가 성공해도 동기화 실패는 별도로 해결해야 합니다.
+API Key에 엔드포인트 제한을 사용한다면 `/api/v1/knowledge`와 `/api/v1/files` 접근이 필요합니다. API 실패·색인 실패·시간 초과 시 동기화 단계가 실패로 표시됩니다. 미러·EXE 빌드와 태그 지식·모델 작업은 별도 파이프라인이므로 각 실행 결과를 확인해야 합니다.
 
 AI Provider에서 `Open WebUI (RAG)`를 선택한다. API 주소 기본값은 `http://localhost:8080`이며 다른 서버 또는 프록시의 기본 경로로 변경할 수 있다.
 
@@ -509,7 +511,7 @@ API Key 엔드포인트 제한을 사용한다면 `/api/models`, `/api/v1/knowle
 
 ### 최신 모델 기록을 이용한 단계별 배포
 
-일반 main 푸시는 QA 지식 동기화와 Drive KNOWLEDGE 게시만 수행합니다. 모델 학습을 원할 때 같은 Mac의 `finetuning`에 검토·승인한 JSONL을 내보내고 `model-v35-20261014-01` 형식의 태그를 별도로 푸시하세요. 태그 파이프라인에서만 `scripts/publish_distribution.sh --model` → `runner_model_pipeline.py`를 통해 추가 학습 → 평가·병합 → GGUF 변환 → Drive 업로드 → Mac Ollama 등록을 수행합니다. 성공한 모델은 `finetuning/.runner/model_registry.json`에 보존하여 다음 학습의 시작점으로 사용합니다. 같은 내보내기 전체는 재학습하지 않지만 일부가 바뀐 경우 기존 표본도 반복 학습될 수 있습니다. 평가 자료는 이와 별개로 과거 학습 전체와의 중복을 차단합니다. 허용 계정 UUID, 경로·인증·실행 방법은 [DISTRIBUTION_GUIDE.md](DISTRIBUTION_GUIDE.md)를 참고하세요.
+일반 main 푸시는 GitHub 미러·EXE 빌드만 수행합니다. 지식 업로드와 모델 빌드를 실행하려면 같은 Mac의 `finetuning`에 검토·승인한 JSONL을 내보내고 `model-v42-20261223-03` 형식의 새 태그를 별도로 푸시하세요. 태그 폴더의 QA 자료 동기화 후 `scripts/publish_distribution.sh --model` → `runner_model_pipeline.py`를 통해 추가 학습 → 평가·병합 → GGUF 변환 → Drive 업로드 → Mac Ollama 등록을 수행합니다. 성공한 모델은 `finetuning/.runner/model_registry.json`에 보존하여 다음 학습의 시작점으로 사용합니다. 같은 내보내기 전체는 재학습하지 않지만 일부가 바뀐 경우 기존 표본도 반복 학습될 수 있습니다. 평가 자료는 이와 별개로 과거 학습 전체와의 중복을 차단합니다. 허용 계정 UUID, 경로·인증·실행 방법은 [DISTRIBUTION_GUIDE.md](DISTRIBUTION_GUIDE.md)를 참고하세요.
 
 모델 내보내기는 명시한 현재 커밋의 Runner 후보 기록을 우선하고, 일반 내보내기는 `finetuning/.runner/model_registry.json`의 직전 게시 성공 모델을 사용합니다. 지속 기록이 없을 때만 커밋의 `finetuning/model_registry.json`을 시작 기록으로 사용합니다. Open WebUI 화면의 선택 모델은 내보낼 모델을 결정하지 않습니다. 모델 파일 내보내기·Ollama 등록과 승인 JSONL 내보내기는 별도 과정이며 프로그램 버전과 모델 버전도 별도입니다.
 

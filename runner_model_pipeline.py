@@ -67,7 +67,7 @@ MODEL_TAG_PATTERN = r'model-v[0-9]+(?:\.[0-9]+){0,2}-[0-9]{8}-[0-9]{2}'
 
 
 def recover_model_tag(commit, root=None):
-    """태그 없는 수동 실행은 현재 커밋에 실제 존재하는 단일 태그만 복원한다."""
+    """로컬 점검용 원격 태그 조회. CI의 누락된 실행 태그를 복원하는 데 사용하지 않는다."""
     root = Path(root or ROOT)
     def query(*arguments):
         try:
@@ -111,9 +111,7 @@ def check_model_trigger(commit=None):
         if allowed and actor != allowed:
             raise ValueError('허용된 계정이 실행한 모델 학습 요청이 아닙니다.')
         if not tag:
-            tag = recover_model_tag(commit or os.environ.get('BITBUCKET_COMMIT', 'HEAD'))
-            os.environ['BITBUCKET_TAG'] = tag
-            print('태그 실행 정보 복원: ' + tag + ' (현재 커밋의 원격 태그 확인 완료)', flush=True)
+            raise ValueError('태그가 지정되지 않은 CI 실행에서는 모델을 학습하지 않습니다. 실제 모델 태그를 실행 대상으로 선택하세요.')
         if not re.fullmatch(MODEL_TAG_PATTERN, tag):
             raise ValueError('모델 학습은 model-v40-20261118-01 형식의 태그에서만 실행합니다.')
     return tag

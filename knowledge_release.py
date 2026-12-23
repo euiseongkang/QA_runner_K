@@ -166,8 +166,9 @@ def build_source(repo, sha, role, tag):
         manifest.append({'path': path, 'sha256': digest(text.encode())})
         imports = re.findall(r'(?:from\s*|import\s*\(|import\s*)["\']([^"\']+)["\']', text)[:40]
         for index, offset in enumerate(range(0, max(len(text), 1), 9700), 1):
-            body = (f'# {folder}/{path} — {index}\n태그: {tag}\n저장소: {folder}\n'
-                    f'원본 커밋: {sha}\n소스 버전: {version}\n출처: {path}\n'
+            # Release identity lives on the immutable tag folder, not in each
+            # source document. Otherwise every new tag changes every hash.
+            body = (f'# {folder}/{path} — {index}\n저장소: {folder}\n출처: {path}\n'
                     f'연결 import: {", ".join(imports)}\n{POLICY}\n\n' + text[offset:offset+10000]).encode()
             filename = f'{PurePosixPath(path).name}.part-{index:04d}-{digest(body)[:12]}.md'
             docs.append({'filename': filename, 'path': str(PurePosixPath(folder, path).parent),
@@ -175,11 +176,11 @@ def build_source(repo, sha, role, tag):
     # 각 폴더의 소스 목록과 import를 한 번에 검색할 수 있게 한다.
     index_text = '\n'.join(p for p in sorted(files))
     for index, offset in enumerate(range(0, len(index_text), 9700), 1):
-        body = (f'# {folder} 소스 경로 색인\n태그: {tag}\n원본 커밋: {sha}\n{POLICY}\n\n'
+        body = (f'# {folder} 소스 경로 색인\n{POLICY}\n\n'
                 + index_text[offset:offset+10000]).encode()
         docs.append({'filename': f'_index-{index:04d}-{digest(body)[:12]}.md', 'path': folder,
                      'sha256': digest(body), 'source': '_index', 'payload': body})
-    info = {'commit': sha, 'version': version, 'sha256': digest(encoded(manifest).encode()),
+    info = {'commit': sha, 'version': version, 'document_layout': 2, 'sha256': digest(encoded(manifest).encode()),
             'documents_sha256': digest(encoded([{k: v for k, v in doc.items() if k != 'payload'} for doc in docs]).encode()),
             'document_count': len(docs), 'file_count': len(files)}
     return info, docs, manifest
@@ -232,7 +233,11 @@ class API:
 
     def upload(self, doc):
         boundary = 'knowledge-'+uuid.uuid4().hex
-        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{doc["filename"]}"\r\n'
+        body = b''
+        if doc.get('metadata'):
+            body += (f'--{boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n'
+                     +encoded(doc['metadata'])+'\r\n').encode()
+        body += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{doc["filename"]}"\r\n'
                 'Content-Type: text/markdown\r\n\r\n').encode()+doc['payload']+f'\r\n--{boundary}--\r\n'.encode()
         return self.request('POST', '/api/v1/files/', body=body,
                             content_type='multipart/form-data; boundary='+boundary)['id']
@@ -285,6 +290,19 @@ def write_json(path, value):
 
 def sync_source(api, tag, role, info, docs, out, timeout):
     deadline = time.monotonic()+timeout
+    try:
+        capabilities = api.request('GET', '/api/v1/knowledge/sync/capabilities')
+    except ValueError as error:
+        raise ValueError('Open WebUI 증분 지식 API 확인 실패: '+str(error)
+                         +' 서버 패치·URL·API 권한을 확인하세요. 전체 업로드로 전환하지 않습니다.') from None
+    fingerprint = capabilities.get('embedding_fingerprint', '')
+    if (capabilities.get('snapshot_reuse') != 1 or capabilities.get('document_layout') != 2
+            or not re.fullmatch(r'[0-9a-f]{64}', fingerprint)):
+        raise ValueError('Open WebUI가 호환되는 파일·임베딩 재사용 API를 제공하지 않습니다.')
+    batch_size = min(100, int(capabilities.get('batch_size', 100)))
+    if batch_size < 1:
+        raise ValueError('서버의 증분 처리 배치 크기가 올바르지 않습니다.')
+    info = dict(info, embedding_fingerprint=fingerprint)
     name = 'Labconnect_'+tag
     matches = [k for k in api.items('/api/v1/knowledge/') if k.get('name') == name]
     if len(matches) > 1:
@@ -292,6 +310,9 @@ def sync_source(api, tag, role, info, docs, out, timeout):
     knowledge = matches[0] if matches else api.request('POST', '/api/v1/knowledge/create', data={
         'name': name, 'description': PREFIX+encoded({'layout': 1, 'tag': tag, 'sources': {}})})
     release = metadata(knowledge, tag)
+    if any(source.get('embedding_fingerprint') != fingerprint
+           for key, source in release['sources'].items() if key != role):
+        raise ValueError('같은 태그의 다른 소스와 임베딩 설정 또는 문서 형식이 다릅니다. 새 태그를 사용하세요.')
     previous = release['sources'].get(role)
     if previous and any(previous.get(k) != v for k, v in info.items()):
         raise ValueError('이 태그 폴더에 다른 커밋 또는 내용이 있습니다. 새 태그를 사용하세요.')
@@ -315,7 +336,8 @@ def sync_source(api, tag, role, info, docs, out, timeout):
     if len(existing) != len(files) or any((f.get('directory_path'), f['filename']) not in expected for f in own_files):
         raise ValueError('태그 폴더의 파일이 원본 manifest와 다릅니다. 덮어쓰지 않습니다.')
     if previous and previous.get('status') == 'complete' and len(own_files) == len(expected):
-        result = dict(release, knowledge_id=identity, status='complete', uploaded_source=role)
+        result = dict(release, knowledge_id=identity, status='complete', uploaded_source=role,
+                      transfer={'uploaded': 0, 'reused': 0, 'already_linked': len(own_files)})
         write_json(out/'sync_state.json', result)
         return result
     def save_release():
@@ -327,27 +349,65 @@ def sync_source(api, tag, role, info, docs, out, timeout):
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     if state.get('knowledge_id') != identity or state.get('sha256') != info['sha256']:
         state = {'knowledge_id': identity, 'sha256': info['sha256'], 'files': {}}
+    missing = [doc for doc in docs if (doc['path'], doc['filename']) not in existing]
+    cached = {}
+    for offset in range(0, len(missing), 100):
+        if time.monotonic() >= deadline:
+            raise ValueError('전체 동기화 시간 초과. 같은 태그로 재실행하세요.')
+        response = api.request('POST', '/api/v1/knowledge/sync/lookup', data={
+            'source': role, 'embedding_fingerprint': fingerprint,
+            'documents': [{key: doc[key] for key in ('filename', 'path', 'sha256')}
+                          for doc in missing[offset:offset+100]]})
+        if response.get('embedding_fingerprint') != fingerprint:
+            raise ValueError('동기화 중 임베딩 설정이 바뀌었습니다. 새 태그로 실행하세요.')
+        cached.update(response['files'])
+    transfer = {'uploaded': 0, 'reused': 0, 'resumed': 0, 'already_linked': 0}
+    pending = []
+    def connect():
+        if pending:
+            result = api.request('POST', base+'/files/batch/reuse', data={
+                'embedding_fingerprint': fingerprint, 'files': list(pending)})
+            if not result.get('status') or not result.get('reused_embeddings'):
+                raise ValueError('기존 임베딩의 재사용 연결을 확인하지 못했습니다.')
+            pending.clear()
     for index, doc in enumerate(docs, 1):
         if time.monotonic() >= deadline:
             raise ValueError('전체 동기화 시간 초과. 같은 태그로 재실행하세요.')
         key = doc['path']+'/'+doc['filename']
         attached = existing.get((doc['path'], doc['filename']))
         if attached:
-            continue  # file/add는 색인까지 완료한 뒤에만 성공한다.
-        file_id = state['files'].get(key)
+            transfer['already_linked'] += 1
+            continue  # 재사용 API는 벡터 연결까지 완료한 뒤에만 성공한다.
+        file_id = cached.get(doc['sha256'])
+        reused = bool(file_id)
+        if reused:
+            transfer['reused'] += 1
+        else:
+            file_id = state['files'].get(key)
+            if file_id:
+                transfer['resumed'] += 1
         if not file_id:
-            file_id = api.upload(doc)
+            upload = dict(doc, metadata={'qa_snapshot': {
+                'layout': 2, 'source': role, 'path': doc['path'], 'sha256': doc['sha256'],
+                'embedding_fingerprint': fingerprint}})
+            file_id = api.upload(upload)
+            transfer['uploaded'] += 1
             state['files'][key] = file_id
             write_json(state_path, state)
-        try:
-            api.wait(file_id, deadline)
-        except IndexingFailed:
-            state['files'].pop(key, None)
-            write_json(state_path, state)
-            raise
-        api.request('POST', base+'/file/add', data={'file_id': file_id, 'directory_id': directory_map[doc['path']]})
+        if not reused:
+            try:
+                api.wait(file_id, deadline)
+            except IndexingFailed:
+                state['files'].pop(key, None)
+                write_json(state_path, state)
+                raise
+        pending.append({'file_id': file_id, 'directory_id': directory_map[doc['path']]})
+        if len(pending) >= batch_size:
+            connect()
         if index % 50 == 0:
-            print(f'{FOLDERS[role]}: {index}/{len(docs)} 문서 연결', flush=True)
+            print(f'{FOLDERS[role]}: {index}/{len(docs)} 문서 · 신규 업로드 {transfer["uploaded"]} · '
+                  f'파일·임베딩 재사용 {transfer["reused"]} · 기존 연결 {transfer["already_linked"]}', flush=True)
+    connect()
     attached = list(api.items(base+'/files'))
     actual = {(f.get('directory_path'), f['filename']) for f in attached
               if f.get('directory_path', '').split('/')[0] == FOLDERS[role]}
@@ -355,8 +415,9 @@ def sync_source(api, tag, role, info, docs, out, timeout):
         raise ValueError('폴더 파일 연결 확인 실패. 같은 태그로 재실행하세요.')
     release['sources'][role] = dict(info, status='complete')
     save_release()
-    result = dict(release, knowledge_id=identity, status='complete', uploaded_source=role)
+    result = dict(release, knowledge_id=identity, status='complete', uploaded_source=role, transfer=transfer)
     write_json(out/'sync_state.json', result)
+    print('증분 동기화 완료: '+encoded(transfer), flush=True)
     return result
 
 
@@ -370,12 +431,20 @@ def main(argv=None):
     parser.add_argument('--lock-dir', default=os.environ.get('QA_KNOWLEDGE_LOCK_DIR', str(Path.home()/'.cache/labconnect-knowledge-locks')))
     parser.add_argument('--timeout', type=int, default=6600)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--check-trigger-only', action='store_true', help='태그 실행 대상만 검사하고 자료 생성·업로드 없이 종료')
     args = parser.parse_args(argv)
     try:
         if args.timeout <= 0:
             raise ValueError('timeout은 양수여야 합니다.')
+        in_pipeline = bool(os.environ.get('BITBUCKET_BUILD_NUMBER') or os.environ.get('BITBUCKET_PIPELINE_UUID'))
+        if in_pipeline and (not os.environ.get('BITBUCKET_TAG') or args.tag != os.environ['BITBUCKET_TAG']):
+            raise ValueError('태그가 지정되지 않은 CI 실행은 허용하지 않습니다. 실제 태그를 실행 대상으로 선택하세요.')
+        validate_tag(args.tag)
         repo = Path(args.repo).resolve()
         sha = resolve_source(repo, args.source, args.tag, args.commit, fetch=not args.dry_run)
+        if args.check_trigger_only:
+            print(f'태그 실행 대상 확인 완료: {args.tag} · {sha[:12]}', flush=True)
+            return 0
         info, docs, files = build_source(repo, sha, args.source, args.tag)
         out = Path(args.output).resolve()/args.tag/FOLDERS[args.source]
         out.mkdir(parents=True, exist_ok=True)

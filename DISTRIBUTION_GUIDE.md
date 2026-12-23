@@ -1,6 +1,6 @@
 # QA_runner_K 커밋별 지식 기반 Drive 배포
 
-일반 main 푸시는 GitHub 미러 → Open WebUI QA 지식 갱신 → Drive KNOWLEDGE 게시만 실행한다. 모델 추가 학습은 검토·승인 및 내보내기 후 `model-v35-20261014-01` 형식의 태그를 별도로 푸시한 경우에만 실행한다. 웹 프로젝트는 처리하지 않는다.
+일반 main 푸시는 태그와 관계없이 GitHub 미러·EXE 빌드만 실행한다. 지식 업로드·모델 빌드는 검토·승인 및 내보내기 후 `model-v42-20261223-03` 형식의 태그를 별도로 푸시한 경우에만 실행한다. 같은 태그 이름으로 QA·웹 자료를 매핑하며, 웹 자료는 웹 저장소 파이프라인이 업로드한다.
 
 ## 게시 폴더
 
@@ -39,9 +39,9 @@ Cloud IAM 역할과 Drive 폴더 권한은 별개다. 키를 만든 것만으로
 
 ## Pipeline 순서
 
-main 푸시는 GitHub 미러 → QA 지식 기반 동기화·색인 확인 → KNOWLEDGE Drive 게시만 수행한다. custom `publish-distribution`도 지식 동기화·게시 전용이다. 둘 다 학습 데이터·MLX·모델 레지스트리·Ollama를 요구하지 않는다.
+main 푸시는 GitHub 미러만 수행하여 GitHub Actions EXE 빌드·릴리스를 시작한다. 이 파이프라인에서는 지식 업로드·Drive 게시·모델 빌드를 실행하지 않는다. 태그 없는 게시용 custom 파이프라인도 제공하지 않는다.
 
-`model-v*` 태그 파이프라인에서는 해당 커밋의 QA 지식 동기화를 확인한 뒤 추가 학습·평가·병합·GGUF 생성 → 지식·runtime.zip·training.zip Drive 게시 → Runner Mac Ollama 등록 순으로 진행한다. main 파이프라인과 태그 파이프라인 사이의 임시 artifact 공유에 의존하지 않는다.
+`model-v*` 태그 파이프라인에서는 해당 커밋의 QA 자료를 태그 폴더에 업로드하고, 호환용 단독 QA 지식 동기화 후 추가 학습·평가·병합·GGUF 생성 → 지식·runtime.zip·training.zip Drive 게시 → Runner Mac Ollama 등록 순으로 진행한다. 태그 이름은 웹 저장소 자료와의 폴더 매핑 키이며 모델 빌드를 허용하는 표시다. 기존과 같은 학습 자료이면 모델을 재사용한다. main 파이프라인과 태그 파이프라인 사이의 임시 artifact 공유에 의존하지 않는다.
 
 학습 요청 예시(먼저 변경 내용을 main에 커밋·푸시하고 학습 데이터를 내보낸 뒤 실행):
 
@@ -58,7 +58,7 @@ git push origin model-v35-20261014-01
 
 파일명은 `QA_runner_K_<커밋12자리>_v<앱버전>_KNOWLEDGE_QA_runner_K.zip`이다. ZIP에 추출 원문, manifest, 파일별 SHA-256, 설치 스크립트를 넣는다. API Key와 서비스 계정 JSON은 포함하지 않는다.
 
-게시 스크립트는 기본값으로 지식 전용 `distribution_package.py --upload`를 실행한다. 태그 단계만 `--model`을 명시하여 `runner_model_pipeline.py`를 실행한다. 태그 검증은 Runner에서 한 번 수행한다. 수동 실행에서 `BITBUCKET_TAG`가 누락되면 요청 커밋과 실제 체크아웃이 같은지 확인하고, 원격 저장소에서 그 커밋을 가리키는 유효한 모델 태그가 정확히 하나일 때만 복원한다. 태그가 없거나 여러 개이거나 원격 확인에 실패하면 중단한다. 허용 계정 검사는 복원 전에 적용하며 일반 main/지식 게시에서는 학습을 시작하지 않는다. 생성한 후보 레지스트리를 배포 스크립트에 전달하고 `--include-model --upload --register-local-model`을 지정한다. 모든 업로드의 크기·체크섬 검사가 성공한 뒤 후보 이름으로 `ollama create`와 `ollama show`를 실행한다. 동일 이름이 이미 있으면 해당 모델을 갱신한다.
+게시 스크립트는 기본값으로 지식 전용 `distribution_package.py --upload`를 실행한다. 태그 단계는 `--model`을 명시하여 `runner_model_pipeline.py`를 실행한다. 모든 태그 단계는 실행 조건의 `BITBUCKET_TAG`를 확인하고, 실행 프로그램은 실제 원격 태그와 요청 커밋이 같은지도 검사한다. CI에서 `BITBUCKET_TAG`가 누락된 실행은 커밋의 태그를 복원하지 않고 중단한다. 따라서 태그가 없는 커밋 실행이 모델 빌드로 전환되지 않는다. 허용 계정 검사는 별도로 유지한다. 생성한 후보 레지스트리를 배포 스크립트에 전달하고 `--include-model --upload --register-local-model`을 지정한다. 모든 업로드의 크기·체크섬 검사가 성공한 뒤 후보 이름으로 `ollama create`와 `ollama show`를 실행한다. 동일 이름이 이미 있으면 해당 모델을 갱신한다.
 
 실행 목록에서 같은 커밋의 성공한 태그 실행과 실패한 수동 실행을 구분해야 한다. 커밋의 빨간 빌드 표시는 다른 실행의 성공을 취소하지 않는다. 모델 완료 여부는 태그가 표시된 실행의 마지막 `Runner 학습·Drive 게시·Ollama 등록 완료` 로그와 지속 레지스트리의 `published` 상태로 확인한다. `QA_DRIVE_PUBLISH_ENABLED=0`이면 모델 모드는 성공으로 건너뛰지 않고 실패로 표시한다.
 

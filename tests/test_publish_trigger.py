@@ -21,7 +21,7 @@ class PublishTriggerTests(unittest.TestCase):
             return subprocess.run(['bash',str(ROOT/'scripts/publish_distribution.sh'),*arguments],
                                   env=env,text=True,capture_output=True)
 
-    def test_main_and_custom_default_publish_knowledge_only(self):
+    def test_explicit_local_knowledge_publish_does_not_train(self):
         for tag in ('', 'model-v35-20261014-01'):
             result=self.invoke(tag=tag)
             self.assertEqual(result.returncode,0,result.stderr)
@@ -51,6 +51,15 @@ class PublishTriggerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'태그'):runner.pipeline(None)
             dataset.assert_not_called()
 
+    def test_untagged_ci_cannot_publish_knowledge_or_models(self):
+        with patch.dict(os.environ, {'BITBUCKET_PIPELINE_UUID': 'pipeline', 'BITBUCKET_TAG': ''}, clear=True):
+            for arguments in ([], ['--model']):
+                result = self.invoke(arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('태그', result.stderr)
+                self.assertNotIn('distribution_package.py', result.stdout)
+                self.assertNotIn('runner_model_pipeline.py', result.stdout)
+
     def test_disabled_model_upload_is_not_reported_as_success(self):
         self.assertNotEqual(self.invoke(['--model'], tag='model-v40-20261118-01', enabled='0').returncode, 0)
         self.assertEqual(self.invoke(enabled='0').returncode, 0)
@@ -65,17 +74,29 @@ class PublishTriggerTests(unittest.TestCase):
             os.environ['BITBUCKET_TAG']='v0.35.0'
             with self.assertRaises(ValueError):runner.check_model_trigger()
 
-    def test_pipeline_branch_custom_and_tag_are_separate(self):
+    def test_main_only_mirrors_and_tag_steps_require_a_tag_context(self):
         import yaml
         config=yaml.safe_load((ROOT/'bitbucket-pipelines.yml').read_text())['pipelines']
-        main_scripts=[command for step in config['branches']['main'] for command in step['step']['script']]
-        self.assertNotIn('bash scripts/publish_distribution.sh --model',main_scripts)
-        self.assertIn('bash scripts/publish_distribution.sh',main_scripts)
-        release=config['tags']['model-v*'][0]['step']
+        self.assertEqual(set(config), {'branches', 'tags'})
+        self.assertEqual(set(config['branches']), {'main'})
+        main = config['branches']['main']
+        self.assertEqual(len(main), 1)
+        mirror = main[0]['step']
+        self.assertNotIn('condition', mirror)
+        self.assertIn('git push github HEAD:main', mirror['script'])
+        main_script = '\n'.join(mirror['script'])
+        for command in ('rag_sync.py', 'knowledge_release.py', 'publish_distribution.sh', 'runner_model_pipeline.py'):
+            self.assertNotIn(command, main_script)
+        self.assertEqual(set(config['tags']), {'model-v*'})
+        steps=[item['step'] for item in config['tags']['model-v*']]
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            self.assertEqual(step['condition']['state'], 'glob(BITBUCKET_TAG, "model-v*")')
+            self.assertEqual(step['runs-on'], ['self.hosted', 'macos'])
+            self.assertIn('knowledge_release.py', step['script'][0])
+        release=steps[0]
         self.assertEqual(release['script'], ['python3 knowledge_release.py --source qa --commit "$BITBUCKET_COMMIT" --tag "$BITBUCKET_TAG"'])
-        self.assertEqual(release['runs-on'], ['self.hosted', 'macos'])
-        tag_scripts=config['tags']['model-v*'][1]['step']['script']
-        self.assertEqual(tag_scripts,['python3 rag_sync.py --commit "$BITBUCKET_COMMIT"',
-                                      'bash scripts/publish_distribution.sh --model'])
-        custom=config['custom']['publish-distribution'][0]['step']['script']
-        self.assertFalse(any('--model' in command for command in custom))
+        self.assertIn('--check-trigger-only', steps[1]['script'][0])
+        self.assertFalse(any('git push github' in line for step in steps for line in step['script']))
+        self.assertEqual(steps[1]['script'][-2:], ['python3 rag_sync.py --commit "$BITBUCKET_COMMIT"',
+                                                 'bash scripts/publish_distribution.sh --model'])
