@@ -37,7 +37,11 @@ model-v42-20261223-01                 ← QA에서 선택할 태그 폴더
 | `OPENWEBUI_API_KEY` | 두 저장소에서 **같은 계정**의 키. Secured로 등록. 지식·파일·폴더 생성 및 수정 권한 필요 |
 | `QA_KNOWLEDGE_LOCK_DIR` | 선택 사항. 기본값은 Runner 계정의 `~/.cache/labconnect-knowledge-locks` |
 
-새 QA 동기화 단계와 웹 단계는 모두 `self.hosted`, `macos`, `labconnect.web.deploy` 라벨을 사용합니다. **두 단계가 동일한 Mac Runner 계정에서 실행되도록 등록해야 합니다.** 두 저장소의 동시 실행은 태그별 파일 잠금으로 직렬화합니다. 같은 라벨을 여러 호스트에 등록했다면 잠금이 공유되는 파일시스템과 동일한 절대 `QA_KNOWLEDGE_LOCK_DIR`이 필요합니다. 서로 다른 로컬 잠금 경로로 실행하면 지식 기반 생성이 경쟁할 수 있습니다.
+QA 동기화 단계는 QA 저장소에 등록된 Runner의 `self.hosted`, `macos` 라벨을 사용합니다. 웹 단계는 웹 저장소의 `self.hosted`, `macos`, `labconnect.web.deploy` 라벨을 사용합니다. 저장소 전용 Runner는 다른 저장소의 작업을 실행할 수 없으므로 웹 전용 라벨을 QA 단계에 그대로 넣지 않습니다. 각 저장소의 Runners 화면에서 필요한 라벨이 모두 등록된 Runner가 ONLINE인지 확인하세요.
+
+**각 저장소의 Runner 프로세스는 동일한 Mac 사용자 계정에서 실행하도록 구성합니다.** 두 저장소의 동시 실행은 공통 경로의 태그별 파일 잠금으로 직렬화합니다. Runner 라벨은 작업 배정 조건이며 잠금 공유 수단이 아닙니다. 여러 호스트를 사용한다면 잠금이 공유되는 파일시스템과 동일한 절대 `QA_KNOWLEDGE_LOCK_DIR`이 필요합니다. 서로 다른 로컬 잠금 경로로 실행하면 지식 기반 생성이 경쟁할 수 있습니다.
+
+`Currently no online runner available that matches the required labels`가 표시되고 실행 시간이 0초라면 스크립트 시작 전의 Runner 배정 오류입니다. Repository variables나 Open WebUI 연결 검사에 도달하지 않은 상태입니다. YAML을 수정한 경우 실패한 실행을 다시 실행해도 원래 커밋의 설정을 사용하므로, 수정 커밋에 새 순번 태그를 만들고 웹에도 같은 새 태그를 붙여 실행하세요. 기존 태그는 이동하지 않습니다.
 
 Python 3.10 이상과 Git만 필요합니다. QA 앱의 키체인 키를 CI에서 자동으로 읽지 않습니다. 원격 Git 조회는 Runner의 기존 저장소 인증을 사용합니다.
 

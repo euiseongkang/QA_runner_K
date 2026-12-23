@@ -35,7 +35,6 @@ pipelines:
           runs-on:
             - self.hosted
             - macos
-            - labconnect.web.deploy
           max-time: 120
           script:
             - python3 knowledge_release.py --source qa --commit "$BITBUCKET_COMMIT" --tag "$BITBUCKET_TAG"

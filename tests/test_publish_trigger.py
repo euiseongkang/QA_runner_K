@@ -73,7 +73,7 @@ class PublishTriggerTests(unittest.TestCase):
         self.assertIn('bash scripts/publish_distribution.sh',main_scripts)
         release=config['tags']['model-v*'][0]['step']
         self.assertEqual(release['script'], ['python3 knowledge_release.py --source qa --commit "$BITBUCKET_COMMIT" --tag "$BITBUCKET_TAG"'])
-        self.assertIn('labconnect.web.deploy', release['runs-on'])
+        self.assertEqual(release['runs-on'], ['self.hosted', 'macos'])
         tag_scripts=config['tags']['model-v*'][1]['step']['script']
         self.assertEqual(tag_scripts,['python3 rag_sync.py --commit "$BITBUCKET_COMMIT"',
                                       'bash scripts/publish_distribution.sh --model'])
