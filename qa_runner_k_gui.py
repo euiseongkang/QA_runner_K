@@ -90,6 +90,8 @@ from verifications import reception_defaults_verification
 from verifications import table_columns_verification
 from verifications import unsupported_verification
 from openwebui_client import OpenWebUIClient
+from knowledge_folders import folder_choices, selection_id
+from knowledge_folder_dialog import choose_folder
 import webui_credentials
 from ollama_client import OllamaClient, base_url as ollama_base_url
 from ollama_client import available_models, recommendation, preferred_model
@@ -97,7 +99,7 @@ from ollama_client import available_models, recommendation, preferred_model
 # ============================================================
 # 설정 상수                                                    [TODO]
 # ============================================================
-APP_VERSION = "0.41.0"
+APP_VERSION = "0.42.0"
 
 # TODO: QA_runner_K가 원본과 동일한 EC2 백엔드(qa.healthkoob.com)를 그대로 쓸지,
 #       아니면 새 TC 포맷 전용 엔드포인트/네임스페이스가 필요한지 백엔드 쪽과 확인 필요.
@@ -1677,12 +1679,21 @@ class QAWorkerApp:
             self.judge_model_var.set(model)
 
     def _webui_settings(self):
-        def identity(value):
-            value = value.strip()
-            return value.rsplit(' [', 1)[-1].rstrip(']') if ' [' in value else value
-        ids = [identity(self.webui_qa_var.get()), identity(self.webui_web_var.get())]
+        ids = [selection_id(self.webui_qa_var.get()), selection_id(self.webui_web_var.get())]
         return dict(url=self.webui_url_var.get().strip(), api_key=self.webui_key_var.get().strip(),
-                    knowledge_ids=[x for x in ids if x])
+                    knowledge_ids=list(dict.fromkeys(x for x in ids if x)))
+
+    def _choose_knowledge_folder(self, additional=False):
+        var = self.webui_web_var if additional else self.webui_qa_var
+        def selected(value):
+            var.set(value)
+            if not additional:
+                self._on_knowledge_folder_selected()
+        choose_folder(self.root, self._webui_settings(), var.get(), selected)
+
+    def _on_knowledge_folder_selected(self, event=None):
+        if self.webui_qa_var.get().startswith('model-v'):
+            self.webui_web_var.set('')
 
     def _check_webui(self):
         settings = self._webui_settings()
@@ -1698,17 +1709,15 @@ class QAWorkerApp:
             self.webui_model_combo.configure(values=models)
             if self.webui_model_var.get() not in models:
                 self.webui_model_var.set(preferred_model(models, []) if models else '')
-            choices = [f"{item.get('name', item['id'])} [{item['id']}]" for item in knowledge]
+            choices = folder_choices(knowledge)
             for combo in (self.webui_qa_combo, self.webui_web_combo):
                 combo.configure(values=[''] + choices)
-            for var, marker in ((self.webui_qa_var, 'QA_runner_K'), (self.webui_web_var, 'web-labconnect21')):
+            for var in (self.webui_qa_var, self.webui_web_var):
                 selected = var.get()
-                match = next((choice for choice in choices if selected and (choice == selected or choice.endswith('[' + selected + ']'))), None)
-                if not selected:
-                    match = next((choice for choice in choices if marker in choice), None)
+                match = next((choice for choice in choices if selected and selection_id(choice) == selection_id(selected)), None)
                 if match:
                     var.set(match)
-            self.webui_status_var.set(f'연결됨 · 대화용 모델 {len(models)}개 · 지식 기반 {len(knowledge)}개')
+            self.webui_status_var.set(f'연결됨 · 대화용 모델 {len(models)}개 · 참조할 태그 폴더 또는 하위 폴더를 선택하세요')
         def work():
             client = None
             try:
@@ -1928,14 +1937,17 @@ class QAWorkerApp:
         ttk.Label(self.webui_frame, text='대화용 모델').grid(row=2, column=0, sticky='w')
         self.webui_model_combo = ttk.Combobox(self.webui_frame, textvariable=self.webui_model_var, width=52)
         self.webui_model_combo.grid(row=2, column=1, sticky='w')
-        ttk.Label(self.webui_frame, text='QA 지식 기반').grid(row=3, column=0, sticky='w')
+        ttk.Label(self.webui_frame, text='지식 폴더').grid(row=3, column=0, sticky='w')
         self.webui_qa_combo = ttk.Combobox(self.webui_frame, textvariable=self.webui_qa_var, width=70)
         self.webui_qa_combo.grid(row=3, column=1, columnspan=2, sticky='w')
-        ttk.Label(self.webui_frame, text='웹 소스 지식 기반').grid(row=4, column=0, sticky='w')
+        self.webui_qa_combo.bind('<<ComboboxSelected>>', self._on_knowledge_folder_selected)
+        ttk.Button(self.webui_frame, text='폴더 찾아보기', command=self._choose_knowledge_folder).grid(row=3, column=3, padx=6)
+        ttk.Label(self.webui_frame, text='추가 지식 폴더 (선택)').grid(row=4, column=0, sticky='w')
         self.webui_web_combo = ttk.Combobox(self.webui_frame, textvariable=self.webui_web_var, width=70)
         self.webui_web_combo.grid(row=4, column=1, columnspan=2, sticky='w')
+        ttk.Button(self.webui_frame, text='폴더 찾아보기', command=lambda: self._choose_knowledge_folder(additional=True)).grid(row=4, column=3, padx=6)
         ttk.Label(self.webui_frame, textvariable=self.webui_status_var, wraplength=650).grid(row=5, column=0, columnspan=3, sticky='w')
-        ttk.Label(self.webui_frame, text='설정 저장 시 API Key를 OS 자격 증명 저장소(macOS 키체인 등)에 보관하고 다음 실행에 불러옵니다. 키를 비우고 저장하면 삭제합니다. 지식 기반 ID 직접 입력도 가능합니다.', wraplength=650).grid(row=6, column=0, columnspan=3, sticky='w')
+        ttk.Label(self.webui_frame, text='태그 폴더는 포함된 QA·웹 자료 전체를, 하위 폴더는 해당 소스만 참조합니다. 한쪽 자료만 있어도 사용할 수 있습니다. API Key는 설정 저장 시 OS 자격 증명 저장소에 보관합니다. 키를 비우고 저장하면 삭제합니다. 기존 지식 기반 ID 직접 입력도 가능합니다.', wraplength=650).grid(row=6, column=0, columnspan=3, sticky='w')
         ttk.Button(self.webui_frame, text='설정 저장', command=self._save_local_config).grid(row=7, column=2, sticky='e')
         ttk.Label(self.webui_frame, text='로컬 실행 권장: qwen2.5:1.5b · 시험 학습 권장: Qwen/Qwen2.5-1.5B-Instruct (MLX용 원본)', wraplength=650).grid(row=8, column=0, columnspan=3, sticky='w')
         ttk.Button(self.webui_frame, text='권장 학습 모델 / 설치 안내', command=lambda: show_model_guidance(self.root)).grid(row=9, column=0, columnspan=3, sticky='w')

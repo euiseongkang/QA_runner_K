@@ -31,6 +31,17 @@ pipelines:
   tags:
     'model-v*':
       - step:
+          name: Add tagged QA source to shared knowledge folder
+          runs-on:
+            - self.hosted
+            - macos
+            - labconnect.web.deploy
+          max-time: 120
+          script:
+            - python3 knowledge_release.py --source qa --commit "$BITBUCKET_COMMIT" --tag "$BITBUCKET_TAG"
+          artifacts:
+            - knowledge_release_output/**
+      - step:
           name: Train tagged model, publish to Drive and register Ollama
           runs-on:
             - self.hosted

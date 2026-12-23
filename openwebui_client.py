@@ -3,6 +3,7 @@ from urllib.parse import urlsplit, quote
 import json
 
 import requests
+from knowledge_folders import FOLDERS, completed_folders, release_metadata
 from ai_stream import RepetitionGuard, RepetitiveResponseError, response_packets
 
 
@@ -82,8 +83,74 @@ class OpenWebUIClient:
             if not batch or len(items) >= data.get('total', len(items)):
                 return items
             page += 1
-            if page > 100:
+            if page > 10000:
                 raise ValueError('지식 기반 목록이 너무 많습니다. 지식 기반 ID를 직접 입력하세요')
+
+    def knowledge_files(self, identity):
+        """폴더 경로를 포함한 파일 메타데이터만 조회한다."""
+        page, count = 1, 0
+        while page <= 10000:
+            data = self._request('GET', '/api/v1/knowledge/'+quote(identity, safe='')+'/files',
+                                 params={'page': page}, timeout=120)
+            batch = data.get('items')
+            if not isinstance(batch, list):
+                raise ValueError('지식 폴더 파일 목록 형식이 올바르지 않습니다')
+            yield from batch
+            count += len(batch)
+            if not batch or count >= data.get('total', float('inf')):
+                return
+            page += 1
+        raise ValueError('지식 폴더 파일 목록 조회 한도를 초과했습니다')
+
+    def folder_paths(self, identity):
+        paths = set()
+        for item in self.knowledge_files(identity):
+            parts = item.get('directory_path', '').split('/')
+            paths.update('/'.join(parts[:i]) for i in range(1, len(parts)+1) if parts[0])
+        return sorted(paths, key=lambda p: (p.count('/'), p))
+
+    def _folder_files(self, identity, folders):
+        """서버 파일 목록의 실제 폴더 경로로 제한한다. 다른 태그/소스를 섞지 않는다."""
+        files = [{'type': 'file', 'id': item['id']} for item in self.knowledge_files(identity)
+                 if any(item.get('directory_path', '') == folder or item.get('directory_path', '').startswith(folder+'/')
+                        for folder in folders)]
+        if not files:
+            raise ValueError('선택한 지식 폴더에 색인 완료된 파일이 없습니다')
+        return files
+
+    def _knowledge_attachments(self, progress=None):
+        files, context = [], []
+        for selection in self.knowledge_ids:
+            if progress is not None:
+                progress.check()
+                progress.update(phase='지식 폴더 접근 확인')
+            identity, _, folder = selection.partition('::')
+            details = self._request('GET', '/api/v1/knowledge/'+quote(identity, safe=''))
+            meta = release_metadata(details)
+            if meta is None:
+                if folder:
+                    files.extend(self._folder_files(identity, [folder]))
+                else:
+                    files.append({'type': 'collection', 'id': identity})
+                continue
+            ready = completed_folders(meta)
+            if not ready:
+                raise ValueError('이 태그 폴더는 아직 색인 중입니다. 완료된 소스가 하나 이상 필요합니다')
+            if folder:
+                if folder.split('/')[0] not in ready:
+                    raise ValueError('선택한 하위 지식 폴더가 아직 준비되지 않았습니다')
+                files.extend(self._folder_files(identity, [folder]))
+            elif ready != set(FOLDERS.values()):
+                # 누락 소스가 요청 도중 추가되어도 아직 완료되지 않은 파일을 섞지 않는다.
+                files.extend(self._folder_files(identity, ready))
+            else:
+                files.append({'type': 'collection', 'id': identity})
+            selected_roots = {folder.split('/')[0]} if folder else ready
+            context.append('태그 폴더: '+meta['tag']+'; '+', '.join(
+                FOLDERS[role]+' commit='+source['commit'] for role, source in meta['sources'].items()
+                if FOLDERS[role] in selected_roots and source.get('status') == 'complete'))
+        unique = {(file['type'], file['id']): file for file in files}
+        return list(unique.values()), '\n'.join(context)
 
     def _stream_chat(self, payload, timeout, progress):
         payload['stream'] = True
@@ -178,11 +245,9 @@ class OpenWebUIClient:
             raise ValueError('Open WebUI 대화용 모델을 선택하세요. 임베딩 모델은 답변 생성에 사용할 수 없습니다')
         if not self.knowledge_ids:
             raise ValueError('Open WebUI에서 참조할 지식 기반을 선택하세요')
-        for identity in self.knowledge_ids:
-            if progress is not None:
-                progress.check()
-                progress.update(phase='지식 기반 접근 확인')
-            self._request('GET', '/api/v1/knowledge/' + quote(identity, safe=''))
+        attachments, folder_context = self._knowledge_attachments(progress)
+        if folder_context:
+            content = folder_context+'\n선택 폴더에 없는 소스는 미제공으로 취급하고 추측하지 마세요.\n\n'+content
         hint = getattr(self, 'retrieval_hint', '')
         if hint:
             content = hint+'\n\n아래 TC를 위 검색 초점에 맞는 자료로 검토하세요.\n'+content
@@ -190,7 +255,7 @@ class OpenWebUIClient:
         if getattr(self, 'system_prompt', ''):
             messages.insert(0, {'role': 'system', 'content': self.system_prompt})
         payload = {'model': model, 'messages': messages, 'stream': False,
-                   'files': [{'type': 'collection', 'id': x} for x in self.knowledge_ids],
+                   'files': attachments,
                    'params': {'function_calling': 'legacy', 'temperature': 0,
                               'keep_alive': 0}}
         # 미지정 시 서버·모델의 생성 설정을 사용한다. null도 전송하지 않는다.

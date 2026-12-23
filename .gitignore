@@ -80,11 +80,16 @@ Thumbs.db
 *.flv
 *.mov
 *.wmv
-tests/
+tests/*
+!tests/test_knowledge_release.py
+!tests/test_knowledge_folders.py
+!tests/test_knowledge_folder_dialog.py
+!tests/test_publish_trigger.py
 qa_runner_k_execution_packages/
 qa_tc_dataset_*/
 # Bitbucket Runner가 생성하는 버전별 RAG 자료·동기화 상태
 rag_sync_output/
+knowledge_release_output/
 
 # Commit/version distribution artifacts and local import checkpoints
 distribution_output/
