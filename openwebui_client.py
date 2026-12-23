@@ -183,6 +183,9 @@ class OpenWebUIClient:
                 progress.check()
                 progress.update(phase='지식 기반 접근 확인')
             self._request('GET', '/api/v1/knowledge/' + quote(identity, safe=''))
+        hint = getattr(self, 'retrieval_hint', '')
+        if hint:
+            content = hint+'\n\n아래 TC를 위 검색 초점에 맞는 자료로 검토하세요.\n'+content
         messages = [{'role': 'user', 'content': content}]
         if getattr(self, 'system_prompt', ''):
             messages.insert(0, {'role': 'system', 'content': self.system_prompt})

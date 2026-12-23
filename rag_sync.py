@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid
+import rag_retrieval
 
 
 def git(root, *args):
@@ -31,7 +32,7 @@ def build_bundle(root, commit):
     name = f'QA_runner_K_{sha[:12]}_v{version}'
     tracked = git(root, 'ls-tree', '-r', '--name-only', sha).splitlines()
     paths = sorted(p for p in tracked if
-                   ('/' not in p and (p in ('TC_EXECUTION_RULES.md', 'tc_optimization.py', 'checkbox_controls.py', 'browser_viewport.py')
+                   ('/' not in p and (p in ('TC_EXECUTION_RULES.md', 'tc_optimization.py', 'checkbox_controls.py', 'browser_viewport.py', 'verification_plan.py', 'verification_adapters.py', 'rule_action_parser.py', 'rag_retrieval.py')
                                       or p.endswith('_verification.py')))
                    or (p.startswith('verifications/') and p.count('/') == 1
                        and (p.endswith('_verification.py') or p in (
@@ -170,6 +171,27 @@ def sync(api, meta, payload, state_path, timeout):
     return result
 
 
+def sync_documents(api, meta, payload, out, timeout):
+    docs = rag_retrieval.documents(meta, payload)
+    # 분할 방식 변경은 기존 단일 문서 지식 기반과 분리한다.
+    if not docs: raise ValueError('검색 문서가 비어 있습니다.')
+    target = dict(meta, name=meta['name']+'_rag2')
+    deadline = time.monotonic()+timeout
+    (out/'sync_state.json').write_text(json.dumps(dict(meta, layout_version=2, status='processing'),ensure_ascii=False,indent=2))
+    records = []
+    for doc in docs:
+        remaining = deadline-time.monotonic()
+        if remaining <= 0: raise ValueError('검색 문서 전체 동기화 제한 시간 초과. 같은 커밋으로 재실행하세요.')
+        (out/doc['filename']).write_bytes(doc['payload'])
+        result = sync(api, dict(target, filename=doc['filename']), doc['payload'],
+                      out/(doc['filename']+'.state.json'), remaining)
+        records.append(dict(filename=doc['filename'], sha256=doc['sha256'],
+                            source=doc['source'], topic=doc['topic'], file_id=result['file_id']))
+    report = dict(meta, layout_version=2, knowledge_id=result['knowledge_id'], status='complete', documents=records)
+    (out/'sync_state.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+    return report
+
+
 def read_state(path):
     return json.loads(path.read_text()) if path.exists() else {}
 
@@ -189,11 +211,16 @@ def main(argv=None):
         (out / meta['filename']).write_bytes(payload)
         (out / 'manifest.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2))
         print(f'QA 규칙 자료: {meta["name"]} · {meta["bytes"]} bytes')
+        docs = rag_retrieval.documents(meta, payload)
+        for doc in docs:
+            (out/doc['filename']).write_bytes(doc['payload'])
+        (out/'retrieval_manifest.json').write_text(json.dumps(
+            [dict((k,v) for k,v in d.items() if k != 'payload') for d in docs], ensure_ascii=False,indent=2))
         if args.dry_run:
             print('자료 생성 완료. Open WebUI에 업로드하지 않았습니다.')
             return 0
         api = API(os.environ.get('OPENWEBUI_URL', ''), os.environ.get('OPENWEBUI_API_KEY', ''))
-        result = sync(api, meta, payload, out / 'sync_state.json', args.timeout)
+        result = sync_documents(api, meta, payload, out, args.timeout)
         print('지식 기반 동기화·색인 완료 · ID: ' + result['knowledge_id'])
         return 0
     except (ValueError, OSError, KeyError, SyntaxError) as error:

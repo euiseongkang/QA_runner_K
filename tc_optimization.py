@@ -18,6 +18,11 @@ from verifications import logout_countdown_verification
 from verifications import login_extension_style_verification
 from verifications import login_extension_interaction_verification
 from verifications import topbar_user_verification
+from verifications import primary_button_hover_verification
+from verifications import secondary_button_hover_verification
+from verifications import dropdown_open_style_verification
+import verification_plan
+from verifications import input_focus_style_verification
 
 DETAIL_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
@@ -232,8 +237,11 @@ def execution_ready_proposal(tc):
     mismatch = sidebar_selected_verification.subject_error(tc)
     if mismatch:
         raise ValueError(mismatch)
-    draft = sidebar_menu_verification.detail_draft(tc)
-    reason = '원문의 메뉴 목록과 치수·모서리·글자 크기를 유지하고, 실행기가 실제 측정할 수 있는 단계와 판정 기준으로 구분했습니다.'
+    draft = secondary_button_hover_verification.detail_draft(tc)
+    reason = 'Secondary 버튼의 기본 스타일·실제 hover 덧칠·기본 상태 복귀를 검증하도록 원문 수치와 색상을 보존했습니다. 로그인 연장 클릭이나 누름 유지 검증으로 대체하지 않습니다.'
+    if draft is None:
+        draft = sidebar_menu_verification.detail_draft(tc)
+        reason = '원문의 메뉴 목록과 치수·모서리·글자 크기를 유지하고, 실행기가 실제 측정할 수 있는 단계와 판정 기준으로 구분했습니다.'
     if draft is None:
         draft = sidebar_hover_verification.detail_draft(tc)
         reason = '원문의 마우스 오버 대상·글자색·손가락 커서를 유지하고 실제 포인터 이동과 CSS 측정 단계로 구분했습니다.'
@@ -261,6 +269,9 @@ def execution_ready_proposal(tc):
     if draft is None:
         draft = topbar_user_verification.detail_draft(tc)
         reason = '예시 이름을 고정하지 않고 로그인 계정의 이름·직군과 대조하도록 구분했습니다. 원문의 이름 글자 크기·색상을 유지하고 오른쪽 펼침 아이콘의 표시를 확인합니다.'
+    if draft is None:
+        draft = primary_button_hover_verification.detail_draft(tc)
+        reason = '목록 상단 접수 등록 버튼을 클릭하지 않고 기본 스타일·hover 검정 덧칠·기본 상태 복귀를 확인하도록 원문 수치와 색상을 보존했습니다. 팝업/비활성 상태 검증은 별도 TC로 구분합니다.'
     if draft is None:
         return None
     proposal = dict(draft, change_required=not details_unchanged(tc, draft), rule_completion=True,
@@ -321,7 +332,7 @@ def load_optimization_rules(tc):
     """편집에 필요한 공통 규칙과 해당 TC 주제만 전달한다. 원문 문서는 유지한다."""
     import re
     rules = load_execution_rules()
-    parts = re.split(r'(?m)^## ', rules)[1:]
+    parts = re.split(r'(?m)^#{2,3} ', rules)[1:]
     if not parts:
         return rules
     common = {'실행 문법과 초기 상태', '검증 유형과 대기', '검증 불가 요구사항의 실패 처리',
@@ -341,7 +352,11 @@ def load_optimization_rules(tc):
         (r'글꼴|폰트|Pretendard', ('공통 기본 글꼴',)),
         (r'배경색', ('공통 페이지 배경색',)),
         (r'사이드\s*바', ('사이드바',)),
-        (r'상단\s*바', ('상단바',)),
+        (r'상단\s*바|로그인\s*연장', ('상단바', '로그인 연장 버튼')),
+        (r'포커스|캐럿', ('검색 입력창 기본·포커스',)),
+        (r'드롭다운.*열림|드롭다운.*열린', ('검사명 드롭다운 열림',)),
+        (r'Primary|기본\s*버튼', ('목록 상단 Primary',)),
+        (r'Secondary|보조\s*버튼', ('상단바 Secondary',)),
     )
     wanted = [prefix for pattern, prefixes in topics if re.search(pattern, text, re.I) for prefix in prefixes]
     chosen = [part.strip() for part in parts if part.splitlines()[0].strip() in common
@@ -464,6 +479,7 @@ def preserved_content_errors(tc, proposal):
 def validate_detail_quality(tc, proposal, original_actions=(), proposed_actions=()):
     import re
     errors = preserved_content_errors(tc, proposal)
+    errors.extend(verification_plan.proposal_errors(tc, dict(tc, **proposal)))
     mismatch = sidebar_selected_verification.subject_error(dict(tc, **proposal))
     if mismatch:
         errors.append(mismatch)
@@ -544,6 +560,51 @@ def validate_detail_quality(tc, proposal, original_actions=(), proposed_actions=
                     errors.append('사용자 이름 스타일의 적용 범위·크기·색상·확인 화면을 유지할 것')
             except ValueError as exc:
                 errors.append('사용자 이름 검증 기준: '+str(exc))
+    if primary_button_hover_verification.applies(tc):
+        try:
+            wanted = primary_button_hover_verification.requirements(tc)
+        except ValueError:
+            wanted = None
+        if wanted is not None:
+            try:
+                if primary_button_hover_verification.requirements(dict(tc, **proposal)) != wanted:
+                    errors.append('Primary 버튼 기본/hover의 색상·글자 크기·모서리·덧칠 비율을 유지할 것')
+            except ValueError as exc:
+                errors.append('Primary 버튼 hover 검증 기준: '+str(exc))
+    if input_focus_style_verification.applies(tc):
+        try:
+            wanted = input_focus_style_verification.requirements(tc)
+        except ValueError:
+            wanted = None
+        if wanted is not None:
+            try:
+                if input_focus_style_verification.requirements(dict(tc, **proposal)) != wanted:
+                    errors.append('입력창 기본·포커스 테두리와 캐럿 색상·검색어 기준을 유지할 것')
+            except ValueError as exc:
+                errors.append('입력창 스타일 검증 기준: '+str(exc))
+    if dropdown_open_style_verification.applies(tc):
+        try:
+            wanted = dropdown_open_style_verification.requirements(tc)
+        except ValueError:
+            wanted = None
+        if wanted is not None:
+            try:
+                if (not dropdown_open_style_verification.applies(dict(tc, **proposal))
+                        or dropdown_open_style_verification.requirements(dict(tc, **proposal)) != wanted):
+                    errors.append('드롭다운 열림 테두리·배경·모서리·그림자 기준을 유지할 것')
+            except ValueError as exc:
+                errors.append('드롭다운 열림 검증 기준: '+str(exc))
+    if secondary_button_hover_verification.applies(tc):
+        try:
+            wanted = secondary_button_hover_verification.requirements(tc)
+        except ValueError:
+            wanted = None
+        if wanted is not None:
+            try:
+                if secondary_button_hover_verification.requirements(dict(tc, **proposal)) != wanted:
+                    errors.append('Secondary 버튼 기본/hover의 색상·테두리·글자·모서리·덧칠 비율을 유지할 것')
+            except ValueError as exc:
+                errors.append('Secondary 버튼 hover 검증 기준: '+str(exc))
     if collection_plans.applies(tc):
         original_plan = collection_plans.compile_plan(tc)
         candidate = dict(tc, **proposal)

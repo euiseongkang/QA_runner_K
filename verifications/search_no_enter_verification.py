@@ -9,6 +9,9 @@ NEGATIVE_ENTER = (r'(?:Enter|엔터)(?:\s*키)?(?:를|을)?\s*(?:없이|누르�
 
 
 def applies(tc):
+    from verifications import input_focus_style_verification
+    if input_focus_style_verification.applies(tc):
+        return False
     text = '\n'.join(str(tc.get(k) or '') for k in ('title', 'steps', 'expected'))
     return '검색' in text and bool(re.search(NEGATIVE_ENTER, text, re.I))
 

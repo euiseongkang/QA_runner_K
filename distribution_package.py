@@ -13,6 +13,7 @@ import zipfile
 from urllib.parse import quote
 
 from rag_sync import API, build_bundle, git
+import rag_retrieval
 
 ROOT = Path(__file__).resolve().parent
 FOLDERS = {'model': '11U7VeTxdThwpBTOvfDbAmR9z4O9L92tH',
@@ -25,6 +26,18 @@ def digest(path):
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             result.update(block)
     return result.hexdigest()
+
+
+def validate_qa_documents(meta, payload, state, documents):
+    if state.get('layout_version', 1) == 1:
+        if len(documents) == 1 and hashlib.sha256(documents[0]['payload']).hexdigest() == meta['bundle_sha256']:
+            return
+    elif state['layout_version'] == 2:
+        expected = {d['filename']: d['sha256'] for d in rag_retrieval.documents(meta, payload)}
+        actual = {d['source_name']: hashlib.sha256(d['payload']).hexdigest() for d in documents}
+        if len(actual) == len(documents) and actual == expected:
+            return
+    raise ValueError('Open WebUI의 QA 원문이 커밋 스냅샷과 다릅니다.')
 
 
 def export_knowledge(api, identity):
@@ -298,7 +311,7 @@ def main(argv=None):
     try:
         if args.register_local_model and not (args.include_model and args.upload):
             raise ValueError('--register-local-model에는 --include-model과 --upload가 필요합니다.')
-        meta, _ = build_bundle(ROOT, args.commit)
+        meta, qa_payload = build_bundle(ROOT, args.commit)
         artifact_root = Path(args.artifact_root).expanduser().resolve()
         latest = None
         registry_source = None
@@ -316,9 +329,7 @@ def main(argv=None):
             raise ValueError('동일 커밋의 QA 지식 기반 동기화가 먼저 완료되어야 합니다.')
         api = API(os.environ.get('OPENWEBUI_URL', ''), os.environ.get('OPENWEBUI_API_KEY', ''))
         qa_source, qa_docs = export_knowledge(api, state['knowledge_id'])
-        # QA 스냅샷은 한 문서다. 서버 내용 변경 시 다른 커밋 자료로 게시하지 않는다.
-        if len(qa_docs) != 1 or hashlib.sha256(qa_docs[0]['payload']).hexdigest() != meta['bundle_sha256']:
-            raise ValueError('Open WebUI의 QA 원문이 커밋 스냅샷과 다릅니다.')
+        validate_qa_documents(meta, qa_payload, state, qa_docs)
         out = Path(args.output).resolve() / meta['name']
         out.mkdir(parents=True, exist_ok=True)
         packages = {'qa': knowledge_package(out, meta, qa_source, qa_docs, 'QA_runner_K')}

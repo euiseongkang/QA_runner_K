@@ -102,7 +102,8 @@ def write(root, *, tc, result, reason, run_id, source, source_ref, context=None,
         actions = {'planned': context.get('planned_actions', []),
                    'trace': context.get('action_trace', []),
                    'completed': context.get('actions_done', []),
-                   'failures': context.get('failed_actions', [])}
+                   'failures': context.get('failed_actions', []),
+                   'verification_plan': context.get('verification_plan')}
         for filename, data in (('execution.json', manifest), ('tc.json', snapshot),
                                ('actions.json', actions), ('review.json', review)):
             (directory / filename).write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
