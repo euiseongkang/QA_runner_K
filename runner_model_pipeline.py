@@ -117,6 +117,26 @@ def check_model_trigger(commit=None):
     return tag
 
 
+def release_model_name(version, tag):
+    if tag:
+        if not re.fullmatch(MODEL_TAG_PATTERN, tag):
+            raise ValueError('유효한 모델 태그가 아닙니다.')
+        version = tag.removeprefix('model-v').rsplit('-', 2)[0]
+    else:
+        parts = version.split('.')
+        version = parts[1] if len(parts) >= 2 and parts[0] == '0' else version
+    return 'qa-tc-optimizer-v' + version
+
+
+def set_release_identity(candidate, name, tag):
+    latest = dict(candidate['latest'])
+    if latest['name'] != name:
+        latest.setdefault('weights_name', latest['name'])
+        latest['name'] = name
+    candidate['latest'] = latest
+    candidate['build_tag'] = tag
+
+
 def pipeline(args):
     tag = check_model_trigger(getattr(args, 'commit', None))
     artifact_root = Path(args.artifact_root).expanduser().resolve()
@@ -138,11 +158,10 @@ def pipeline(args):
     check_training_environment(python)
     if not (llama_cpp / 'convert_hf_to_gguf.py').is_file():
         raise ValueError('llama.cpp 변환 도구가 없습니다: ' + str(llama_cpp))
-    version = meta['version'].split('.')
-    name = 'qa-tc-optimizer-v' + (version[1] if len(version) >= 2 and version[0] == '0' else meta['version'])
+    name = release_model_name(meta['version'], tag)
     print(json.dumps({'commit':meta['commit'], 'tag':tag, 'dataset':str(dataset), 'dataset_sha256':fingerprint,
                       'base_model':registry['latest']['fused_model'], 'new_training':needs_training,
-                      'model_name':name if needs_training else registry['latest']['name'],
+                      'model_name':name, 'weights_source_model':registry['latest'].get('weights_name', registry['latest']['name']),
                       'steps':['train','evaluate_and_fuse','gguf','drive_upload','ollama_register']}, ensure_ascii=False, indent=2), flush=True)
     if args.dry_run:
         return
@@ -204,6 +223,10 @@ def pipeline(args):
         else:
             candidate = {**registry,'distribution_commit':meta['commit'],'export_sha256':fingerprint,'build_tag':tag}
             release.save(candidate_path,candidate)
+        # Release version follows the tag even when weights or a prior
+        # candidate are reused. Training provenance and artifact paths survive.
+        set_release_identity(candidate, name, tag)
+        release.save(candidate_path,candidate)
         run([args.distribution_python, ROOT/'distribution_package.py','--commit',meta['commit'],
              '--artifact-root',str(artifact_root),'--model-registry',str(candidate_path),
              '--include-model','--upload','--register-local-model'])

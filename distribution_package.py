@@ -106,6 +106,8 @@ def model_package(out, meta, latest, artifact_root):
              'README.txt': 'Ollama 설치 후 python3 install_package.py --model 을 실행하세요.\nOpen WebUI의 Ollama 연결에서 모델 목록을 갱신하세요.\n'.encode()}
     return package(out / name / 'runtime.zip', {'kind': 'model', 'commit': meta['commit'], 'app_version': meta['version'],
                    'model_name': latest['name'], 'model_origin': latest.get('base_model', ''),
+                   'weights_source_model': latest.get('weights_name', latest['name']),
+                   'training_commit': latest.get('training_commit'),
                    'model_verification': latest.get('verification', ''),
                    'note': '앱 커밋 버전과 모델 버전은 별도다. 이 게시 작업은 재학습하지 않는다.'}, files)
 
@@ -184,6 +186,8 @@ if [ ! -x "$python_path" ]; then echo "README.md에 따라 .venv를 설치하세
     return package(out / (latest['name'] + '_' + meta['commit'][:12]) / 'training.zip',
                    {'kind': 'training', 'commit': meta['commit'], 'app_version': meta['version'],
                     'model_name': latest['name'], 'starting_model': 'fused_model',
+                    'weights_source_model': latest.get('weights_name', latest['name']),
+                    'training_commit': latest.get('training_commit'),
                     'note': '병합 모델에서 추가 학습. 기존 어댑터·원본 JSONL·인증 파일은 포함하지 않음.'}, files)
 
 
